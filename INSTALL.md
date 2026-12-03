@@ -16,10 +16,13 @@ chmod +x ~/.local/bin/nvtop
 `~/.local/bin` has to be on your `PATH`. If a distribution package is also
 installed, check which one you get with `command -v nvtop`.
 
-Releases are cut by hand, so the binary can lag `master`. The release notes
-say which commit it was built from; build from source to get anything newer.
+Releases are cut by hand from the `release` branch, so the binary can lag it.
+The release notes say which commit it was built from; build from source to get
+anything newer.
 
 ## From source
+
+The fork lives on the `release` branch; `master` only mirrors upstream.
 
 Build dependencies: CMake, a C compiler, ncurses (wide-character build),
 libdrm and libsystemd or libudev.
@@ -32,7 +35,7 @@ sudo apt install cmake gcc libncurses5-dev libncursesw5-dev libdrm-dev libsystem
 ```
 
 ```bash
-git clone https://github.com/fedemengo/nvtop.git && cd nvtop
+git clone -b release https://github.com/fedemengo/nvtop.git && cd nvtop
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/.local"
 cmake --build build -j"$(nproc)"
 cmake --install build
