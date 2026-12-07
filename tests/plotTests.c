@@ -170,9 +170,95 @@ static int test_sample_counts(void) {
   return EXIT_SUCCESS;
 }
 
+static int check_time_axis(unsigned cols, uint64_t duration_ms, bool newest_left, const char *expected) {
+  enum { rows = 3, first_col = 4 };
+  WINDOW *win = newwin(rows, cols + first_col + 2, 0, 0);
+  for (int y = 0; y < rows; ++y)
+    mvwhline(win, y, 0, '#', getmaxx(win));
+  nvtop_plot_draw_time_axis(win, first_col, cols, duration_ms, newest_left);
+  if (expected)
+    CHECK(strlen(expected) == cols);
+  char axis[161];
+  CHECK(cols < sizeof(axis));
+  for (int y = 0; y < rows; ++y) {
+    for (int x = 0; x < getmaxx(win); ++x) {
+      wchar_t character = cell_char(win, y, x);
+      if (y != rows - 1 || x < first_col || x >= first_col + (int)cols) {
+        CHECK(character == L'#');
+      } else {
+        unsigned offset = x - first_col;
+        axis[offset] = (char)character;
+        if (expected)
+          CHECK(character == (wchar_t)expected[offset]);
+      }
+    }
+  }
+  axis[cols] = '\0';
+  unsigned label_count = 0;
+  double previous = -1.;
+  char *cursor = axis;
+  while (*cursor) {
+    if (*cursor == '#') {
+      ++cursor;
+      continue;
+    }
+    char *end;
+    double seconds = strtod(cursor, &end);
+    CHECK(end != cursor && *end == 's');
+    CHECK(seconds >= 0 && seconds <= (double)duration_ms / 1000 + 0.001);
+    if (label_count)
+      CHECK(newest_left ? seconds > previous : seconds < previous);
+    previous = seconds;
+    ++label_count;
+    cursor = end + 1;
+    // Every pair of labels must have at least one untouched border cell.
+    CHECK(!*cursor || *cursor == '#');
+  }
+  CHECK(label_count <= 5);
+  if (cols >= 2) {
+    CHECK(label_count > 0);
+    CHECK(!strncmp(axis + (newest_left ? 0 : cols - 2), "0s", 2));
+  }
+  delwin(win);
+  return EXIT_SUCCESS;
+}
+
+static int test_time_axis_fractional_seconds(void) {
+  // The user's 35x90 terminal fuses two GPUs into each 40-column plot.
+  // Four metrics at a 200ms interval cover two seconds, with half-second ticks.
+  if (check_time_axis(40, 2000, false, "2s######1.5s#######1s#######0.5s######0s") != EXIT_SUCCESS ||
+      check_time_axis(40, 2000, true, "0s######0.5s#######1s#######1.5s######2s") != EXIT_SUCCESS ||
+      check_time_axis(40, 1000, false, "1s######0.75s#####0.5s######0.25s#####0s") != EXIT_SUCCESS ||
+      check_time_axis(40, 200, false, "0.2s####0.15s#####0.1s######0.05s#####0s") != EXIT_SUCCESS ||
+      check_time_axis(40, 8000, false, "8s#######6s########4s########2s#######0s") != EXIT_SUCCESS)
+    return EXIT_FAILURE;
+  return EXIT_SUCCESS;
+}
+
+static int test_time_axis_narrow_windows(void) {
+  if (check_time_axis(10, 2000, false, "2s##1s##0s") != EXIT_SUCCESS ||
+      check_time_axis(5, 2000, false, "2s#0s") != EXIT_SUCCESS ||
+      check_time_axis(4, 2000, false, "##0s") != EXIT_SUCCESS || check_time_axis(4, 2000, true, "0s##") != EXIT_SUCCESS)
+    return EXIT_FAILURE;
+  return EXIT_SUCCESS;
+}
+
+static int test_time_axis_bounds_and_order(void) {
+  const uint64_t durations[] = {0, 1, 10, 100, 200, 1000, 2000, 2200, 8000, 20000, 60000, 600000, UINT64_MAX};
+  for (unsigned cols = 1; cols <= 160; ++cols)
+    for (unsigned i = 0; i < sizeof(durations) / sizeof(*durations); ++i)
+      for (unsigned newest_left = 0; newest_left < 2; ++newest_left)
+        if (check_time_axis(cols, durations[i], newest_left, NULL) != EXIT_SUCCESS)
+          return EXIT_FAILURE;
+  return EXIT_SUCCESS;
+}
+
 #ifdef NVTOP_HAVE_WIDE_CURSES
 
 // Braille renderer tests.
+
+// Glyph tests inspect the whole plotting window, including legend positions.
+static char no_legend[MAX_LINES_PER_PLOT][PLOT_MAX_LEGEND_SIZE] = {0};
 
 // Plot num_shown samples per line given in screen order, sample-major. The
 // renderer also takes samples preceding the oldest shown one, which are not
@@ -190,7 +276,7 @@ static void plot_shown(WINDOW *win, struct nvtop_braille_plot *state, size_t num
   for (unsigned line = 0; line < num_lines; ++line)
     extended[hidden * num_lines + line] = data[oldest * num_lines + line];
   werase(win);
-  nvtop_line_plot(win, num_shown + 1, extended, num_lines, nvtop_plot_style_braille, newest_left, state, legend);
+  nvtop_line_plot(win, num_shown + 1, extended, num_lines, nvtop_plot_style_braille, newest_left, state, no_legend);
 }
 
 // Render one line and compare the braille glyphs of a one-row plot with the
@@ -204,7 +290,7 @@ static int check_glyphs_of(int cols, size_t num_values, const double *values, bo
   CHECK(nvtop_braille_plot_init(&state, 1, (unsigned)cols));
   werase(win);
   if (with_hidden)
-    nvtop_line_plot(win, num_values, values, 1, nvtop_plot_style_braille, newest_left, &state, legend);
+    nvtop_line_plot(win, num_values, values, 1, nvtop_plot_style_braille, newest_left, &state, no_legend);
   else
     plot_shown(win, &state, num_values, 1, values, newest_left);
   for (int x = 0; x < cols; ++x) {
@@ -319,9 +405,8 @@ static int test_lines_apart_keep_colors(void) {
   CHECK(nvtop_braille_plot_init(&state, rows, cols));
   const double levels[] = {100, 0};
   render_steps(win, &state, cols / 2, 2, levels, levels, false);
-  // The legend ("A") is in the top left cell.
   for (int x = 0; x < cols; ++x) {
-    CHECK(x == 0 || (cell_pair(win, 0, x) == PAIR_LINE0 && cell_char(win, 0, x) == glyph(0x09)));
+    CHECK(cell_pair(win, 0, x) == PAIR_LINE0 && cell_char(win, 0, x) == glyph(0x09));
     CHECK(cell_pair(win, 1, x) == PAIR_LINE1 && cell_char(win, 1, x) == glyph(0xc0));
   }
   nvtop_braille_plot_free(&state);
@@ -360,8 +445,7 @@ static int test_free_cell_goes_to_nearest_metric(void) {
   static const short top[4] = {PAIR_LINE0, PAIR_LINE1, PAIR_LINE1, PAIR_LINE0};
   static const short bottom[4] = {PAIR_LINE0 + 3, PAIR_LINE0 + 2, PAIR_LINE0 + 2, PAIR_LINE0 + 3};
   for (int x = 0; x < cols; ++x) {
-    // The legend ("A") is in the top left cell.
-    CHECK(x == 0 || (cell_pair(win, 0, x) == top[x % 4] && is_braille(win, 0, x)));
+    CHECK(cell_pair(win, 0, x) == top[x % 4] && is_braille(win, 0, x));
     CHECK(cell_pair(win, 1, x) == bottom[x % 4] && is_braille(win, 1, x));
   }
   nvtop_braille_plot_free(&state);
@@ -607,8 +691,9 @@ static int check_legend(bool newest_left) {
   WINDOW *win = newwin(rows, cols, 0, 0);
   struct nvtop_braille_plot state;
   CHECK(nvtop_braille_plot_init(&state, rows, cols));
-  const double level[] = {0, 0};
-  render_steps(win, &state, cols / 2, 2, level, level, newest_left);
+  const double data[(cols / 2 + 1) * 2] = {0};
+  werase(win);
+  nvtop_line_plot(win, cols / 2 + 1, data, 2, nvtop_plot_style_braille, newest_left, &state, legend);
   int label_x = newest_left ? cols - 1 : 0;
   CHECK(cell_char(win, 0, label_x) == L'A' && cell_pair(win, 0, label_x) == PAIR_LINE0);
   CHECK(cell_char(win, 1, label_x) == L'B' && cell_pair(win, 1, label_x) == PAIR_LINE1);
@@ -627,7 +712,7 @@ static int test_legend_newest_left(void) { return check_legend(true); }
 // new. The legend corner is skipped. Checked for several numbers of metrics
 // and plot sizes, widths that are not a multiple of the number of metrics
 // included (the oldest group is then only partially visible).
-enum { max_stable_rows = 5, max_stable_cols = 40, stable_steps = 400, legend_width = 12 };
+enum { max_stable_rows = 5, max_stable_cols = 40, stable_steps = 400 };
 
 struct frame {
   wchar_t glyph[max_stable_rows][max_stable_cols];
@@ -642,10 +727,10 @@ static void snapshot(WINDOW *win, int rows, int cols, struct frame *frame) {
     }
 }
 
-// The legend takes one row per line, the bottom row excepted.
+// The legend takes one row per line, up to the full inner height.
 static bool in_legend(int y, int x, unsigned lines, int rows, int cols, bool newest_left) {
   int from_oldest = newest_left ? cols - 1 - x : x;
-  return y < (int)lines && y < rows - 1 && from_oldest < legend_width;
+  return y < (int)lines && y < rows && from_oldest < (int)strlen(legend[y]);
 }
 
 static unsigned next_random(unsigned *seed) {
@@ -751,6 +836,9 @@ static const struct test_case tests[] = {
     {"out_of_range_values", test_out_of_range_values},
     {"legend_truncation", test_legend_truncation},
     {"sample_counts", test_sample_counts},
+    {"time_axis_fractional_seconds", test_time_axis_fractional_seconds},
+    {"time_axis_narrow_windows", test_time_axis_narrow_windows},
+    {"time_axis_bounds_and_order", test_time_axis_bounds_and_order},
 #ifdef NVTOP_HAVE_WIDE_CURSES
     {"glyphs_flat", test_glyphs_flat},
     {"glyphs_one_dot_climbs", test_glyphs_one_dot_climbs},

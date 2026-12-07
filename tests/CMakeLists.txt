@@ -1,5 +1,92 @@
 find_package(GTest)
 
+if (BUILD_TESTING AND INTEL_SUPPORT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(Libdrm REQUIRED)
+  add_executable(intelTests
+    intelTests.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_intel_i915.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo_intel_xe.c
+    ${PROJECT_SOURCE_DIR}/src/device_discovery_linux.c
+    ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c
+    ${PROJECT_SOURCE_DIR}/src/extract_processinfo_fdinfo.c
+    ${PROJECT_SOURCE_DIR}/src/get_process_info_linux.c
+    ${PROJECT_SOURCE_DIR}/src/time.c
+  )
+  target_include_directories(intelTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${Libdrm_INCLUDE_DIRS})
+  target_compile_definitions(intelTests PRIVATE _GNU_SOURCE ${NVTOP_DEVICE_DISCOVERY_DEFINITION}
+    clock_gettime=intel_test_clock_gettime fopen=intel_test_fopen ioctl=intel_test_ioctl)
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(intelTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET intelTests PROPERTY C_STANDARD 11)
+  target_link_libraries(intelTests PRIVATE m ${NVTOP_DEVICE_DISCOVERY_LIBRARY})
+  add_sanitizers(intelTests)
+  foreach (test_case suspending suspended unavailable_status shared_sleep shared_cooldown shared_memory_unavailable
+                    resume_sampling cooldown_sampling unavailable_autosuspend decreasing_counters
+                    baseline_required busy_clients grace_process_values energy_long_pause display_active)
+    add_test(NAME Intel.${test_case} COMMAND intelTests ${test_case})
+  endforeach()
+
+  add_executable(intelDisplayTests intelDisplayTests.c ${PROJECT_SOURCE_DIR}/src/extract_gpuinfo.c)
+  target_include_directories(intelDisplayTests PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+  target_compile_definitions(intelDisplayTests PRIVATE _GNU_SOURCE)
+  if (HAS_REALLOCARRAY)
+    target_compile_definitions(intelDisplayTests PRIVATE HAS_REALLOCARRAY)
+  endif()
+  set_property(TARGET intelDisplayTests PROPERTY C_STANDARD 11)
+  target_compile_options(intelDisplayTests PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(intelDisplayTests PRIVATE -Wl,--gc-sections)
+  target_link_libraries(intelDisplayTests PRIVATE ncurses m)
+  add_sanitizers(intelDisplayTests)
+  add_test(NAME Intel.display COMMAND intelDisplayTests)
+  set_tests_properties(Intel.display PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+if(BUILD_TESTING AND NVTOP_BUILD_LAYOUT_PREVIEW AND UNIX)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    set(layout_preview_test_args $<TARGET_FILE:nvtop-layout-preview>)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      # Exercise the real interface with the preview's hardware-free sources.
+      get_target_property(interface_runtime_sources nvtop-layout-preview SOURCES)
+      list(REMOVE_ITEM interface_runtime_sources layout_preview.c)
+      list(TRANSFORM interface_runtime_sources PREPEND "${PROJECT_SOURCE_DIR}/src/")
+      add_executable(interfaceRuntimeTests interfaceRuntimeTests.c ${interface_runtime_sources})
+      target_include_directories(interfaceRuntimeTests PRIVATE
+        ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+      target_compile_definitions(interfaceRuntimeTests PRIVATE _GNU_SOURCE)
+      if(HAS_REALLOCARRAY)
+        target_compile_definitions(interfaceRuntimeTests PRIVATE HAS_REALLOCARRAY)
+      endif()
+      set_property(TARGET interfaceRuntimeTests PROPERTY C_STANDARD 11)
+      target_link_libraries(interfaceRuntimeTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
+      target_link_options(interfaceRuntimeTests PRIVATE "-Wl,--wrap=newwin")
+      add_sanitizers(interfaceRuntimeTests)
+      list(APPEND layout_preview_test_args --interface-tests $<TARGET_FILE:interfaceRuntimeTests>)
+
+      # Run nvtop's actual CLI and snapshot loop against deterministic devices.
+      add_executable(processFilterCliTests processFilterCliFixture.c
+        ${PROJECT_SOURCE_DIR}/src/nvtop.c ${PROJECT_SOURCE_DIR}/src/info_messages_linux.c
+        ${interface_runtime_sources})
+      target_include_directories(processFilterCliTests PRIVATE
+        ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+      target_compile_definitions(processFilterCliTests PRIVATE _GNU_SOURCE)
+      if(HAS_REALLOCARRAY)
+        target_compile_definitions(processFilterCliTests PRIVATE HAS_REALLOCARRAY)
+      endif()
+      set_property(TARGET processFilterCliTests PROPERTY C_STANDARD 11)
+      target_link_libraries(processFilterCliTests PRIVATE ncurses m ${CMAKE_DL_LIBS})
+      add_sanitizers(processFilterCliTests)
+      add_test(NAME ProcessFilterCLI COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/processFilterCliTests.py $<TARGET_FILE:processFilterCliTests>)
+      set_tests_properties(ProcessFilterCLI PROPERTIES TIMEOUT 30)
+    endif()
+    add_test(NAME LayoutPreview
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/layoutPreviewTests.py
+              ${layout_preview_test_args})
+  endif()
+endif()
+
 if (BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(fdinfoTests fdinfoTests.c)
   target_include_directories(fdinfoTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
@@ -276,4 +363,8 @@ if (BUILD_TESTING)
     WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
     USES_TERMINAL)
   add_dependencies(check ${test_targets})
+  # The layout preview tests run the preview, which is built in src/
+  if (TARGET nvtop-layout-preview)
+    add_dependencies(check nvtop-layout-preview)
+  endif()
 endif()
